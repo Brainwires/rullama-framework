@@ -1,6 +1,6 @@
 [package]
 name = "rullama-audio-ffi"
-description = "C ABI over rullama-hardware's local audio: cpal capture, whisper.cpp STT, WebRTC VAD trimming and cpal playback"
+description = "C ABI over rullama-hardware's local audio: cpal capture, whisper.cpp STT, WebRTC VAD trimming, cpal playback and Kokoro text-to-speech"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -16,12 +16,17 @@ name = "rullama_audio_ffi"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["vad"]
+default = ["vad", "tts-kokoro"]
 # Trim leading/trailing silence with WebRTC VAD. Without it the crate falls
 # back to rullama-hardware's energy VAD.
 vad = ["rullama-hardware/vad"]
 # Run whisper.cpp on the GPU via Metal (macOS). CPU whisper is the default.
 metal = ["whisper-rs/metal"]
+# Local neural text-to-speech: Kokoro-82M through ONNX Runtime (statically
+# linked; ort's build script downloads the prebuilt runtime), with misaki-rs
+# for English phonemes. Without it the rla_tts_* functions stay exported and
+# report that speech is not built in.
+tts-kokoro = ["dep:ort", "dep:misaki-rs"]
 
 [dependencies]
 rullama-hardware = { workspace = true, features = ["audio"] }
@@ -30,6 +35,16 @@ rullama-hardware = { workspace = true, features = ["audio"] }
 cpal = "0.15"
 whisper-rs = "0.15"
 hound = "3.5"
+# ONNX Runtime 1.22. Pinned: rc.10 is the last ort release with prebuilt
+# static libraries for Intel macOS (and its MSRV fits the workspace's 1.91).
+ort = { version = "=2.0.0-rc.10", optional = true, default-features = false, features = ["std", "download-binaries"] }
+# English grapheme-to-phoneme (a port of hexgrad/misaki, the G2P Kokoro was
+# trained with). No espeak-ng (GPL): its `espeak` feature stays off.
+misaki-rs = { version = "=0.11.0", optional = true, default-features = false }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[[example]]
+name = "tts_wav"
+required-features = ["tts-kokoro"]

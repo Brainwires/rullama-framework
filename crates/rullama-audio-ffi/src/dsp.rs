@@ -121,6 +121,50 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
         .collect()
 }
 
+/// Zero crossings of the sinc kernel on each side of [`resample_sinc`]'s window.
+const SINC_HALF_WIDTH: f64 = 16.0;
+
+/// Resample mono audio with a Hann-windowed sinc kernel: cleaner than
+/// [`resample`]'s linear interpolation (no audible images when 24 kHz speech
+/// is brought up to a 44.1 or 48 kHz device), at about thirty multiplies per
+/// output sample. The output has `len * to / from` samples.
+pub fn resample_sinc(input: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || input.is_empty() || from == 0 || to == 0 {
+        return input.to_vec();
+    }
+    let ratio = f64::from(to) / f64::from(from);
+    // The pass band, relative to the input's Nyquist: all of it when
+    // upsampling, the output's share when downsampling.
+    let cutoff = ratio.min(1.0);
+    let half = (SINC_HALF_WIDTH / cutoff).ceil();
+    let reach = half as isize;
+    let len = input.len() as isize;
+    let out_len = (input.len() as u64 * u64::from(to) / u64::from(from)) as usize;
+    let step = 1.0 / ratio;
+    (0..out_len)
+        .map(|i| {
+            let pos = i as f64 * step;
+            let center = pos.floor();
+            let frac = pos - center;
+            let center = center as isize;
+            let mut acc = 0.0f64;
+            for k in (1 - reach)..=reach {
+                let at = center + k;
+                if at < 0 || at >= len {
+                    continue;
+                }
+                // Distance from the output instant, in input samples.
+                let x = k as f64 - frac;
+                let window = 0.5 * (1.0 + (std::f64::consts::PI * x / half).cos());
+                let t = std::f64::consts::PI * cutoff * x;
+                let sinc = if t.abs() < 1e-9 { 1.0 } else { t.sin() / t };
+                acc += f64::from(input[at as usize]) * cutoff * sinc * window;
+            }
+            acc as f32
+        })
+        .collect()
+}
+
 /// Centered moving average of `width` samples.
 fn box_filter(input: &[f32], width: usize) -> Vec<f32> {
     let half = width / 2;
@@ -305,6 +349,39 @@ pub(crate) mod tests {
         assert_eq!(out.len(), 8_000);
         let zc = zero_crossings(&out) as i64;
         assert!((zc - 300).abs() <= 2, "zero crossings {zc}");
+    }
+
+    #[test]
+    fn sinc_resample_keeps_length_pitch_and_level() {
+        // Speech's rate up to a device's: twice the samples, the same tone.
+        let input = sine(1_000.0, 24_000, 0.5, 0.5);
+        let out = resample_sinc(&input, 24_000, 48_000);
+        assert_eq!(out.len(), 24_000);
+        let zc = zero_crossings(&out) as i64;
+        assert!((zc - 1_000).abs() <= 3, "zero crossings {zc}");
+        let r = rms(&out);
+        assert!((r - 0.5 / 2f32.sqrt()).abs() < 0.02, "rms {r}");
+
+        // A tone near the top of the band keeps its level (linear
+        // interpolation would lose a third of it and add an image).
+        let high = resample_sinc(&sine(9_000.0, 24_000, 0.5, 0.5), 24_000, 48_000);
+        let r = rms(&high);
+        assert!((r - 0.5 / 2f32.sqrt()).abs() < 0.02, "rms {r}");
+
+        // A non-integer ratio, and a steady level away from the edges.
+        let dc = resample_sinc(&[0.5; 2_400], 24_000, 44_100);
+        assert_eq!(dc.len(), 4_410);
+        assert!(dc[1_000..3_400].iter().all(|s| (s - 0.5).abs() < 0.01));
+
+        // Downsampling filters first: a tone above the new Nyquist is removed.
+        let low = resample_sinc(&sine(1_000.0, 48_000, 0.5, 0.5), 48_000, 24_000);
+        assert_eq!(low.len(), 12_000);
+        assert!((rms(&low) - 0.5 / 2f32.sqrt()).abs() < 0.02);
+        let aliased = resample_sinc(&sine(20_000.0, 48_000, 0.5, 0.5), 48_000, 24_000);
+        assert!(rms(&aliased[200..11_800]) < 0.02, "rms {}", rms(&aliased));
+
+        assert_eq!(resample_sinc(&input, 24_000, 24_000), input);
+        assert!(resample_sinc(&[], 24_000, 48_000).is_empty());
     }
 
     #[test]

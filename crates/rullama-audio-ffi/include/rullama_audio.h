@@ -3,7 +3,7 @@
  *
  * Local audio for hosts that load a shared library (e.g. Deno.dlopen):
  * microphone capture (cpal), whisper.cpp speech-to-text, WebRTC VAD silence
- * trimming and WAV playback (cpal).
+ * trimming, WAV playback (cpal) and Kokoro text-to-speech.
  *
  * Strings passed in are NUL-terminated UTF-8 paths. Return codes: >= 0 ok;
  * -1 error (message via rla_last_error), -2 wrong state, -3 no model loaded,
@@ -25,7 +25,8 @@
  * not per thread: read it right after the failing call, and serialize calls
  * if exact attribution matters. rla_capture_start and rla_play_wav may block
  * for up to 5 s while a device opens; rla_transcribe_wav blocks for the whole
- * transcription.
+ * transcription, rla_tts_load while the model loads, and rla_tts_synthesize
+ * until the text is synthesized (its callback runs on the calling thread).
  *
  * Lifetime: there is no init function (state is created on first use). Call
  * rla_shutdown before unloading the library; after it no library thread or
@@ -34,6 +35,12 @@
  *
  * Limits: a capture buffers at most 120 s (at the device rate, mono; it is
  * resampled to 16 kHz when stopped); WAV files over 256 MiB are rejected.
+ *
+ * Text to speech (ABI version 2; built with the tts-kokoro feature, see
+ * rla_tts_available): Kokoro-82M through ONNX Runtime, English (American and
+ * British voices). Speech handles are small positive integers, not pointers:
+ * a call with a freed or unknown handle fails with -1. The model and voice
+ * files are the caller's to provide; nothing is downloaded.
  */
 #ifndef RULLAMA_AUDIO_H
 #define RULLAMA_AUDIO_H
@@ -56,6 +63,18 @@ extern "C" {
 #define RLA_STATE_TRANSCRIBING 2
 #define RLA_STATE_DONE 3
 #define RLA_STATE_ERROR 4
+
+/* What rla_abi_version returns. A library without that symbol is version 1
+ * (everything up to rla_shutdown); 2 adds rla_abi_version and rla_tts_*. */
+#define RLA_ABI_VERSION 2
+
+/* Synthesized audio is mono float at this rate (also rla_tts_sample_rate). */
+#define RLA_TTS_SAMPLE_RATE 24000
+
+/* Receives one piece of synthesized audio: len mono float samples at
+ * RLA_TTS_SAMPLE_RATE, valid only during the call. Return 0 to go on,
+ * anything else to stop the synthesis. */
+typedef int32_t (*rla_tts_chunk_fn)(const float *samples, size_t len, void *user_data);
 
 /* Static version string, e.g. "rullama-audio-ffi 0.12.0". Do not free. */
 const char *rla_version(void);
@@ -126,10 +145,66 @@ int32_t rla_playing(void);
 
 /* Release everything before unloading the library: stop capture and
  * playback, abort and join the transcription worker, abort rla_transcribe_wav
- * calls in flight on other threads (they return -1), unload the model. The
- * library stays usable (load a model again). Make no other rla_* calls
- * concurrently with it. Always 0. */
+ * calls in flight on other threads (they return -1), unload the model, stop
+ * and free every speech handle. The library stays usable (load a model
+ * again). Make no other rla_* calls concurrently with it. Always 0. */
 int32_t rla_shutdown(void);
+
+/* RLA_ABI_VERSION of the library. */
+int32_t rla_abi_version(void);
+
+/* 1 if the library was built with text-to-speech, else 0 (every other
+ * rla_tts_* call then fails with -1). */
+int32_t rla_tts_available(void);
+
+/* RLA_TTS_SAMPLE_RATE. */
+uint32_t rla_tts_sample_rate(void);
+
+/* Load a Kokoro v1.0 ONNX model and its voices: voices_path is a NumPy .npz
+ * of <voice>.npy arrays (kokoro-onnx's voices-v1.0.bin), a folder of
+ * <voice>.bin files of raw float32 (onnx-community's voices/), or one such
+ * file. Returns a handle (> 0), or -1. Blocks while the model loads. */
+int32_t rla_tts_load(const char *model_path, const char *voices_path);
+
+/* Copy the voices of a voices file or folder (as rla_tts_load takes one) as
+ * JSON, in the form rla_tts_voices gives, without loading a model: returns
+ * the full byte length, or -1. */
+int32_t rla_tts_list_voices(const char *voices_path, uint8_t *buf, size_t cap);
+
+/* Stop whatever the handle is saying and unload its model. 0 ok, -1 unknown
+ * handle. */
+int32_t rla_tts_free(int32_t handle);
+
+/* Copy the voices as a JSON array, ordered by id, of
+ * {"id":"af_heart","name":"Heart","lang":"en-US","language":"American English",
+ *  "gender":"female","default":true}
+ * into buf, like rla_last_error: returns the full byte length, or -1. Only
+ * the voices of the languages that can be spoken (en-US, en-GB) are listed. */
+int32_t rla_tts_voices(int32_t handle, uint8_t *buf, size_t cap);
+
+/* Synthesize text on the calling thread, handing each piece (about a
+ * sentence) to on_chunk as soon as it is ready. voice is a voice id (NULL or
+ * "": the default voice); speed is 0.5-2 (1 is normal). Returns 0 when all of
+ * it was synthesized, 1 when it stopped early (rla_tts_cancel, or on_chunk
+ * returned non-zero), -1 on error. */
+int32_t rla_tts_synthesize(int32_t handle, const char *text, const char *voice, float speed, rla_tts_chunk_fn on_chunk, void *user_data);
+
+/* Say text on the default output device: returns at once (0) and speaks from
+ * a worker thread, starting as soon as the first sentence is synthesized.
+ * Replaces whatever the handle is saying. voice and speed as above; volume
+ * is 0-1. -1 for an unknown handle or voice; a later failure (no output
+ * device, a model error) is reported by rla_tts_speaking. */
+int32_t rla_tts_speak(int32_t handle, const char *text, const char *voice, float speed, float volume);
+
+/* Stop what the handle is saying (the output falls silent at once) and any
+ * rla_tts_synthesize in flight on it (it returns 1 before its next piece).
+ * 0 ok, -1 unknown handle. */
+int32_t rla_tts_cancel(int32_t handle);
+
+/* 1 while a speech started with rla_tts_speak is being synthesized or
+ * played, 0 when silent. A speech that failed returns -1 once (message via
+ * rla_last_error), then 0. -1 for an unknown handle too. */
+int32_t rla_tts_speaking(int32_t handle);
 
 #ifdef __cplusplus
 }

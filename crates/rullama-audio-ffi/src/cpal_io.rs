@@ -8,6 +8,7 @@
 //! stoppable playback, so this module drives cpal directly. A `cpal::Stream`
 //! is `!Send`, so each stream lives on its own thread.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -21,6 +22,7 @@ use cpal::{FromSample, Sample, SizedSample};
 use crate::dsp::{self, Pcm};
 use crate::engine::{AudioSource, CaptureHandle, CaptureSink, SourceError, lock};
 use crate::error;
+use crate::tts::speech::{SpeechOutput, SpeechSink};
 
 /// How long to wait for a device to open before giving up.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -356,6 +358,142 @@ impl Player {
     }
 }
 
+// ── Streamed speech ─────────────────────────────────────────────────────────
+
+/// At most this much audio waits in a speech's queue; a faster synthesis
+/// waits in [`SpeechSink::push`] for the device to catch up.
+const MAX_QUEUED_SECS: usize = 30;
+/// How often a waiting speech thread looks at its queue.
+const QUEUE_POLL: Duration = Duration::from_millis(10);
+
+/// Plays synthesized speech on the default output device, piece by piece.
+pub struct CpalSpeechOutput;
+
+/// Mono samples at the device's rate, waiting to be played.
+type SpeechQueue = Arc<Mutex<VecDeque<f32>>>;
+
+struct CpalSpeechSink {
+    queue: SpeechQueue,
+    stop: Arc<AtomicBool>,
+    /// The device's sample rate.
+    rate: u32,
+    volume: f32,
+    // Dropping it closes the device.
+    _stream: cpal::Stream,
+}
+
+fn build_speech_output<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    queue: SpeechQueue,
+    stop: Arc<AtomicBool>,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let channels = usize::from(config.channels.max(1));
+    device.build_output_stream(
+        config,
+        move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+            if stop.load(Ordering::Relaxed) {
+                out.fill(T::EQUILIBRIUM);
+                return;
+            }
+            let mut queue = lock(&queue);
+            for frame in out.chunks_mut(channels) {
+                // An empty queue is the synthesis catching up: silence until
+                // the next piece arrives.
+                let sample = queue
+                    .pop_front()
+                    .map_or(T::EQUILIBRIUM, |v| v.to_sample::<T>());
+                frame.fill(sample);
+            }
+        },
+        |_err| {},
+        None,
+    )
+}
+
+impl SpeechOutput for CpalSpeechOutput {
+    fn open(&self, stop: Arc<AtomicBool>, volume: f32) -> Result<Box<dyn SpeechSink>, String> {
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or("no default audio output device")?;
+        let supported = device
+            .default_output_config()
+            .map_err(|e| format!("output device unavailable: {e}"))?;
+        let config = supported.config();
+        let queue: SpeechQueue = Arc::default();
+        let (q, s) = (queue.clone(), stop.clone());
+        let built = match supported.sample_format() {
+            cpal::SampleFormat::F32 => build_speech_output::<f32>(&device, &config, q, s),
+            cpal::SampleFormat::F64 => build_speech_output::<f64>(&device, &config, q, s),
+            cpal::SampleFormat::I8 => build_speech_output::<i8>(&device, &config, q, s),
+            cpal::SampleFormat::I16 => build_speech_output::<i16>(&device, &config, q, s),
+            cpal::SampleFormat::I32 => build_speech_output::<i32>(&device, &config, q, s),
+            cpal::SampleFormat::U8 => build_speech_output::<u8>(&device, &config, q, s),
+            cpal::SampleFormat::U16 => build_speech_output::<u16>(&device, &config, q, s),
+            cpal::SampleFormat::U32 => build_speech_output::<u32>(&device, &config, q, s),
+            other => return Err(format!("unsupported output sample format {other:?}")),
+        };
+        let stream = built.map_err(|e| format!("cannot open audio output: {e}"))?;
+        stream
+            .play()
+            .map_err(|e| format!("cannot start audio output: {e}"))?;
+        Ok(Box::new(CpalSpeechSink {
+            queue,
+            stop,
+            rate: config.sample_rate.0,
+            volume,
+            _stream: stream,
+        }))
+    }
+}
+
+impl CpalSpeechSink {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Wait until at most `samples` are queued (or the speech is stopped).
+    fn wait_for_queue(&self, samples: usize) {
+        while !self.stopped() && lock(&self.queue).len() > samples {
+            std::thread::sleep(QUEUE_POLL);
+        }
+    }
+}
+
+/// `pcm` (mono, at the synthesis rate) as the device plays it: resampled to
+/// `rate`, scaled by `volume`.
+fn speech_for_device(pcm: &[f32], rate: u32, volume: f32) -> Vec<f32> {
+    let mut out = dsp::resample_sinc(pcm, crate::tts::SAMPLE_RATE, rate);
+    if volume != 1.0 {
+        for s in &mut out {
+            *s *= volume;
+        }
+    }
+    out
+}
+
+impl SpeechSink for CpalSpeechSink {
+    fn push(&mut self, pcm: &[f32]) -> Result<(), String> {
+        let samples = speech_for_device(pcm, self.rate, self.volume);
+        self.wait_for_queue(MAX_QUEUED_SECS * self.rate as usize);
+        if !self.stopped() {
+            lock(&self.queue).extend(samples);
+        }
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) {
+        self.wait_for_queue(0);
+        if !self.stopped() {
+            std::thread::sleep(DRAIN);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +508,21 @@ mod tests {
         let out = adapt(&pcm, 48_000, 2);
         assert_eq!(out.len(), 96_000);
         assert!(out.iter().all(|&s| (s - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn speech_is_resampled_and_scaled_for_the_device() {
+        let pcm = vec![0.5f32; 2_400];
+        let out = speech_for_device(&pcm, 48_000, 0.5);
+        assert_eq!(out.len(), 4_800);
+        assert!(out[1_000..3_800].iter().all(|s| (s - 0.25).abs() < 0.01));
+        // The device already at the synthesis rate, full volume: untouched.
+        assert_eq!(speech_for_device(&pcm, crate::tts::SAMPLE_RATE, 1.0), pcm);
+        assert!(
+            speech_for_device(&pcm, 44_100, 0.0)
+                .iter()
+                .all(|s| *s == 0.0)
+        );
     }
 
     #[test]

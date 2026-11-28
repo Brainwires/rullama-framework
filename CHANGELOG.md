@@ -8,6 +8,32 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added — local text-to-speech in `rullama-audio-ffi` (Kokoro, ABI version 2)
+
+- Kokoro-82M v1.0 (Apache-2.0 weights, provided by the host) through ONNX
+  Runtime, behind the new `tts-kokoro` feature (on by default; `ort` pinned to
+  `2.0.0-rc.10`, whose build script downloads a static ONNX Runtime 1.22 for
+  macOS arm64 / x86_64 and Linux x86_64 / arm64). American and British English
+  voices (28 of v1.0's 54).
+- New C functions, all additive: `rla_abi_version` (2; the earlier set is
+  version 1 and is unchanged), `rla_tts_available`, `rla_tts_sample_rate`,
+  `rla_tts_load` (integer handles), `rla_tts_list_voices`, `rla_tts_free`,
+  `rla_tts_voices` (JSON), `rla_tts_synthesize` (streams each piece to a
+  callback), `rla_tts_speak` (plays through cpal from a worker thread, returns
+  at once), `rla_tts_cancel` (barge-in: silent at once), `rla_tts_speaking`.
+  `rla_shutdown` also stops and frees every speech handle.
+- Text is cut into pieces that grow from the first sentence, so the first
+  audio of a reply is ready after about 0.4 s on an Apple M-series CPU and
+  playback then never runs dry (synthesis runs at 4–5 times real time there).
+- Phonemes without espeak-ng (GPL-3.0), which is neither linked nor bundled:
+  [misaki-rs](https://crates.io/crates/misaki-rs) (MIT; misaki's Apache-2.0
+  dictionaries) with its `espeak` feature off, and for unknown words g2p_en's
+  letter-to-sound model (Apache-2.0, CMUdict-trained) run in plain Rust from
+  `data/g2p_en.f16`. `NOTICE.md` lists the embedded third-party data.
+- `dsp::resample_sinc` (Hann-windowed sinc) brings 24 kHz speech to the output
+  device's rate.
+- `examples/tts_wav.rs` writes a WAV without opening an audio device.
+
 ### Added — `rullama-audio-ffi` (new crate, `publish = false`)
 
 - C ABI (`cdylib` + `rlib`) over rullama-hardware's local audio for hosts that

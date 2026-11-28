@@ -4,8 +4,16 @@
 //! device is touched (wrong state, no model, bad path) are made.
 
 use std::ffi::CStr;
+use std::sync::{Mutex, MutexGuard};
 
 use rullama_audio_ffi::*;
+
+/// The last-error slot and the engine are process-wide: the tests that call
+/// into the library take turns.
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn last_error() -> String {
     let mut buf = [0u8; 512];
@@ -16,6 +24,7 @@ fn last_error() -> String {
 
 #[test]
 fn idle_abi_contract() {
+    let _turn = serial();
     let v = unsafe { CStr::from_ptr(rla_version()) }.to_str().unwrap();
     assert!(v.starts_with("rullama-audio-ffi "), "{v}");
 
@@ -69,12 +78,123 @@ fn idle_abi_contract() {
     assert_eq!(rla_capture_stop(), -2);
 }
 
+/// The speech calls that need no model: versions, bad arguments, unknown
+/// handles. Nothing here opens an output device.
+#[test]
+fn tts_abi_contract_without_a_model() {
+    let _turn = serial();
+    assert_eq!(rla_abi_version(), 2);
+    assert_eq!(rla_tts_sample_rate(), 24_000);
+    assert_eq!(rla_tts_available(), i32::from(cfg!(feature = "tts-kokoro")));
+
+    // Loading: null and missing paths are errors with a message.
+    let model = c"/nonexistent/kokoro.onnx";
+    let voices = c"/nonexistent/voices.bin";
+    assert_eq!(
+        unsafe { rla_tts_load(std::ptr::null(), voices.as_ptr()) },
+        -1
+    );
+    assert_eq!(last_error(), "path is null");
+    assert_eq!(unsafe { rla_tts_load(model.as_ptr(), voices.as_ptr()) }, -1);
+    if cfg!(feature = "tts-kokoro") {
+        assert!(last_error().contains("/nonexistent/kokoro.onnx"));
+    } else {
+        assert!(last_error().contains("tts-kokoro"));
+    }
+
+    // Listing a voices file needs no model: a folder of raw voice tables.
+    let dir = tempfile::tempdir().unwrap();
+    let table: Vec<u8> = std::iter::repeat_n(0.5f32.to_le_bytes(), 2 * 256)
+        .flatten()
+        .collect();
+    std::fs::write(dir.path().join("bf_emma.bin"), &table).unwrap();
+    std::fs::write(dir.path().join("af_heart.bin"), &table).unwrap();
+    let path = std::ffi::CString::new(dir.path().to_str().unwrap()).unwrap();
+    let mut json = [0u8; 512];
+    let n = unsafe { rla_tts_list_voices(path.as_ptr(), json.as_mut_ptr(), json.len()) };
+    assert_eq!(
+        std::str::from_utf8(&json[..n as usize]).unwrap(),
+        concat!(
+            r#"[{"id":"af_heart","name":"Heart","lang":"en-US","language":"American English","gender":"female","default":true},"#,
+            r#"{"id":"bf_emma","name":"Emma","lang":"en-GB","language":"British English","gender":"female","default":false}]"#
+        )
+    );
+    // The length alone (no buffer), and a missing file.
+    let len = unsafe { rla_tts_list_voices(path.as_ptr(), std::ptr::null_mut(), 0) };
+    assert_eq!(len, n);
+    assert_eq!(
+        unsafe { rla_tts_list_voices(voices.as_ptr(), json.as_mut_ptr(), json.len()) },
+        -1
+    );
+    assert!(last_error().contains("/nonexistent/voices.bin"));
+
+    // No handle exists: every call says so and touches nothing.
+    unsafe extern "C" fn never(_: *const f32, _: usize, _: *mut std::ffi::c_void) -> i32 {
+        panic!("no audio is synthesized without a model");
+    }
+    let text = c"Hello.";
+    let mut buf = [0u8; 64];
+    for handle in [0, 1, -7, i32::MAX] {
+        let unknown = format!("unknown speech handle {handle}");
+        assert_eq!(
+            unsafe { rla_tts_voices(handle, buf.as_mut_ptr(), buf.len()) },
+            -1
+        );
+        assert_eq!(last_error(), unknown);
+        let n = unsafe {
+            rla_tts_synthesize(
+                handle,
+                text.as_ptr(),
+                std::ptr::null(),
+                1.0,
+                Some(never),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!((n, last_error()), (-1, unknown.clone()));
+        let n = unsafe { rla_tts_speak(handle, text.as_ptr(), c"af_heart".as_ptr(), 1.0, 1.0) };
+        assert_eq!((n, last_error()), (-1, unknown.clone()));
+        assert_eq!(
+            (rla_tts_cancel(handle), last_error()),
+            (-1, unknown.clone())
+        );
+        assert_eq!(
+            (rla_tts_speaking(handle), last_error()),
+            (-1, unknown.clone())
+        );
+        assert_eq!((rla_tts_free(handle), last_error()), (-1, unknown));
+    }
+
+    // Bad arguments are caught before the handle is looked up.
+    let n = unsafe { rla_tts_speak(1, std::ptr::null(), std::ptr::null(), 1.0, 1.0) };
+    assert_eq!((n, last_error()), (-1, "text is null".to_string()));
+    let bad = [0xFFu8, 0xFE, 0];
+    let n = unsafe { rla_tts_speak(1, text.as_ptr(), bad.as_ptr().cast(), 1.0, 1.0) };
+    assert_eq!(
+        (n, last_error()),
+        (-1, "voice is not valid UTF-8".to_string())
+    );
+    let n = unsafe {
+        rla_tts_synthesize(
+            1,
+            text.as_ptr(),
+            std::ptr::null(),
+            1.0,
+            None,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!((n, last_error()), (-1, "on_chunk is null".to_string()));
+
+    assert_eq!(rla_shutdown(), 0);
+}
+
 /// The header's prototypes, as `name -> (return type, parameter types)`, with
 /// the Rust signature each one must have. The fn-pointer coercions are checked
 /// by the compiler; the strings are checked against `include/rullama_audio.h`.
 #[test]
 fn header_matches_rust_signatures() {
-    use std::ffi::c_char;
+    use std::ffi::{c_char, c_void};
 
     // Rust side: fails to compile if any exported signature drifts.
     let _: extern "C" fn() -> *const c_char = rla_version;
@@ -94,10 +214,32 @@ fn header_matches_rust_signatures() {
     let _: extern "C" fn() -> i32 = rla_play_stop;
     let _: extern "C" fn() -> i32 = rla_playing;
     let _: extern "C" fn() -> i32 = rla_shutdown;
+    let _: extern "C" fn() -> i32 = rla_abi_version;
+    let _: extern "C" fn() -> i32 = rla_tts_available;
+    let _: extern "C" fn() -> u32 = rla_tts_sample_rate;
+    let _: unsafe extern "C" fn(*const c_char, *const c_char) -> i32 = rla_tts_load;
+    let _: unsafe extern "C" fn(*const c_char, *mut u8, usize) -> i32 = rla_tts_list_voices;
+    let _: extern "C" fn(i32) -> i32 = rla_tts_free;
+    let _: unsafe extern "C" fn(i32, *mut u8, usize) -> i32 = rla_tts_voices;
+    let _: unsafe extern "C" fn(
+        i32,
+        *const c_char,
+        *const c_char,
+        f32,
+        Option<RlaTtsChunkFn>,
+        *mut c_void,
+    ) -> i32 = rla_tts_synthesize;
+    let _: unsafe extern "C" fn(i32, *const c_char, *const c_char, f32, f32) -> i32 = rla_tts_speak;
+    let _: extern "C" fn(i32) -> i32 = rla_tts_cancel;
+    let _: extern "C" fn(i32) -> i32 = rla_tts_speaking;
+    // The callback type the header's `rla_tts_chunk_fn` typedef declares.
+    let _: Option<unsafe extern "C" fn(*const f32, usize, *mut c_void) -> i32> =
+        None::<RlaTtsChunkFn>;
 
     // C side, with the C types that correspond to the Rust ones above
     // (int32_t = i32, uint32_t = u32, float = f32, size_t = usize,
-    // uint8_t * = *mut u8, const char * = *const c_char).
+    // uint8_t * = *mut u8, const char * = *const c_char, void * = *mut c_void,
+    // rla_tts_chunk_fn = Option<RlaTtsChunkFn>).
     let expected: &[(&str, &str, &[&str])] = &[
         ("rla_version", "const char *", &[]),
         ("rla_last_error", "int32_t", &["uint8_t *", "size_t"]),
@@ -120,6 +262,40 @@ fn header_matches_rust_signatures() {
         ("rla_play_stop", "int32_t", &[]),
         ("rla_playing", "int32_t", &[]),
         ("rla_shutdown", "int32_t", &[]),
+        ("rla_abi_version", "int32_t", &[]),
+        ("rla_tts_available", "int32_t", &[]),
+        ("rla_tts_sample_rate", "uint32_t", &[]),
+        ("rla_tts_load", "int32_t", &["const char *", "const char *"]),
+        (
+            "rla_tts_list_voices",
+            "int32_t",
+            &["const char *", "uint8_t *", "size_t"],
+        ),
+        ("rla_tts_free", "int32_t", &["int32_t"]),
+        (
+            "rla_tts_voices",
+            "int32_t",
+            &["int32_t", "uint8_t *", "size_t"],
+        ),
+        (
+            "rla_tts_synthesize",
+            "int32_t",
+            &[
+                "int32_t",
+                "const char *",
+                "const char *",
+                "float",
+                "rla_tts_chunk_fn",
+                "void *",
+            ],
+        ),
+        (
+            "rla_tts_speak",
+            "int32_t",
+            &["int32_t", "const char *", "const char *", "float", "float"],
+        ),
+        ("rla_tts_cancel", "int32_t", &["int32_t"]),
+        ("rla_tts_speaking", "int32_t", &["int32_t"]),
     ];
 
     let header = std::fs::read_to_string(concat!(
@@ -161,6 +337,11 @@ fn header_matches_rust_signatures() {
         ),
         ("RLA_STATE_DONE", rullama_audio_ffi::engine::STATE_DONE),
         ("RLA_STATE_ERROR", rullama_audio_ffi::engine::STATE_ERROR),
+        ("RLA_ABI_VERSION", rullama_audio_ffi::ABI_VERSION),
+        (
+            "RLA_TTS_SAMPLE_RATE",
+            rullama_audio_ffi::tts::SAMPLE_RATE as i32,
+        ),
     ];
     for (name, value) in defines {
         let line = header
@@ -176,6 +357,19 @@ fn header_matches_rust_signatures() {
             .collect();
         assert_eq!(text.parse::<i32>().unwrap(), value, "#define {name}");
     }
+}
+
+/// The header's `rla_tts_chunk_fn` typedef, spelled out.
+#[test]
+fn header_declares_the_chunk_callback() {
+    let header = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/include/rullama_audio.h"
+    ))
+    .unwrap();
+    assert!(header.contains(
+        "typedef int32_t (*rla_tts_chunk_fn)(const float *samples, size_t len, void *user_data);"
+    ));
 }
 
 /// Declarations of the form `<type> rla_x(<params>);`, comments stripped,
@@ -200,6 +394,8 @@ fn parse_prototypes(header: &str) -> Vec<(String, String, Vec<String>)> {
     code.split(';')
         .map(|chunk| chunk.trim().rsplit('\n').next().unwrap_or("").trim())
         .filter(|d| d.contains("rla_") && d.ends_with(')') && !d.starts_with('#'))
+        // `typedef int32_t (*rla_tts_chunk_fn)(...)` declares a type, not a function.
+        .filter(|d| !d.starts_with("typedef"))
         .map(|decl| {
             let open = decl.find('(').unwrap();
             let head = &decl[..open];
