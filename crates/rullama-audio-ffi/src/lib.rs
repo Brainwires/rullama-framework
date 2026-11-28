@@ -1,9 +1,10 @@
 //! # rullama-audio-ffi
 //!
 //! A small C ABI over rullama-hardware's local audio stack — cpal microphone
-//! capture, whisper.cpp speech-to-text, WebRTC VAD silence trimming and cpal
-//! playback — for hosts that load a shared library (e.g. Deno's
-//! `Deno.dlopen`). The header is `include/rullama_audio.h`.
+//! capture, whisper.cpp speech-to-text, WebRTC VAD silence trimming, cpal
+//! playback and Kokoro text-to-speech (the `tts-kokoro` feature) — for hosts
+//! that load a shared library (e.g. Deno's `Deno.dlopen`). The header is
+//! `include/rullama_audio.h`.
 //!
 //! All strings are NUL-terminated UTF-8. Return codes: `>= 0` ok, `-1` error
 //! (message via [`rla_last_error`]), `-2` wrong state, `-3` no model loaded,
@@ -20,7 +21,7 @@
 //! serialize its calls if it needs exact attribution. Call [`rla_shutdown`]
 //! before unloading the library.
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -29,6 +30,7 @@ pub mod cpal_io;
 pub mod dsp;
 pub mod engine;
 pub mod error;
+pub mod tts;
 pub mod whisper;
 
 use engine::Engine;
@@ -38,6 +40,11 @@ static LAST_ERROR: ErrorSlot = ErrorSlot::new_const();
 static ENGINE: LazyLock<Engine> =
     LazyLock::new(|| Engine::new(Box::new(cpal_io::CpalSource), &LAST_ERROR));
 static PLAYER: LazyLock<cpal_io::Player> = LazyLock::new(cpal_io::Player::default);
+static TTS: LazyLock<tts::Registry> = LazyLock::new(tts::Registry::default);
+
+/// The ABI's version: 1 is the capture / transcription / playback set (which
+/// has no `rla_abi_version`), 2 adds this query and `rla_tts_*`.
+pub const ABI_VERSION: i32 = 2;
 
 static VERSION: &str = concat!("rullama-audio-ffi ", env!("CARGO_PKG_VERSION"), "\0");
 
@@ -68,6 +75,19 @@ unsafe fn path_arg(p: *const c_char) -> Result<PathBuf, i32> {
     s.to_str()
         .map(PathBuf::from)
         .map_err(|_| fail(error::ERROR, "path is not valid UTF-8"))
+}
+
+/// # Safety
+/// `p` must be null or a NUL-terminated string.
+unsafe fn text_arg(p: *const c_char, what: &str) -> Result<String, i32> {
+    if p.is_null() {
+        return Err(fail(error::ERROR, format!("{what} is null")));
+    }
+    // SAFETY: non-null and NUL-terminated per the caller's contract.
+    let s = unsafe { CStr::from_ptr(p) };
+    s.to_str()
+        .map(str::to_string)
+        .map_err(|_| fail(error::ERROR, format!("{what} is not valid UTF-8")))
 }
 
 /// Static version string, e.g. `"rullama-audio-ffi 0.12.0"`.
@@ -261,14 +281,253 @@ pub extern "C" fn rla_playing() -> i32 {
 /// Release everything before the host unloads the library: stop capture and
 /// playback (their streams are closed and threads joined), abort and join any
 /// transcription worker, abort `rla_transcribe_wav` calls in flight on other
-/// threads (they return -1), and unload the model. The library stays usable
-/// afterwards (load a model again). Always 0.
+/// threads (they return -1), unload the model, and stop and free every speech
+/// handle. The library stays usable afterwards (load a model again). Always 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn rla_shutdown() -> i32 {
     guard(error::OK, || {
         PLAYER.stop();
+        TTS.shutdown();
         ENGINE.shutdown()
     })
+}
+
+// ── Text to speech ──────────────────────────────────────────────────────────
+
+/// Receives one piece of synthesized audio: `len` mono `f32` samples at
+/// [`tts::SAMPLE_RATE`], valid only during the call. Return 0 to go on,
+/// anything else to stop the synthesis.
+pub type RlaTtsChunkFn =
+    unsafe extern "C" fn(samples: *const f32, len: usize, user_data: *mut c_void) -> i32;
+
+/// The ABI version ([`ABI_VERSION`]). A library without this symbol is
+/// version 1.
+#[unsafe(no_mangle)]
+pub extern "C" fn rla_abi_version() -> i32 {
+    ABI_VERSION
+}
+
+/// 1 if the library was built with text-to-speech (the `tts-kokoro`
+/// feature), else 0 (every other `rla_tts_*` call then fails).
+#[unsafe(no_mangle)]
+pub extern "C" fn rla_tts_available() -> i32 {
+    i32::from(cfg!(feature = "tts-kokoro"))
+}
+
+/// The sample rate of synthesized audio, in Hz (24000).
+#[unsafe(no_mangle)]
+pub extern "C" fn rla_tts_sample_rate() -> u32 {
+    tts::SAMPLE_RATE
+}
+
+/// Load a Kokoro ONNX model and its voices (an `.npz` voices file, a folder
+/// of `<voice>.bin` files, or one such file). Returns a handle (> 0) for the
+/// other `rla_tts_*` calls, or -1. Blocks while the model loads (about a
+/// second).
+///
+/// # Safety
+/// Both paths must be null or NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rla_tts_load(
+    model_path: *const c_char,
+    voices_path: *const c_char,
+) -> i32 {
+    guard(error::ERROR, || {
+        // SAFETY: forwarded from the caller's contract.
+        let (model, voices) = match unsafe { (path_arg(model_path), path_arg(voices_path)) } {
+            (Ok(m), Ok(v)) => (m, v),
+            (Err(code), _) | (_, Err(code)) => return code,
+        };
+        match TTS.load(&model, &voices) {
+            Ok(handle) => handle,
+            Err(e) => fail(error::ERROR, e),
+        }
+    })
+}
+
+/// Copy the voices of a voices file or folder (as [`rla_tts_load`] takes
+/// one) as JSON, in the form [`rla_tts_voices`] gives, without loading a
+/// model: returns the full byte length, or -1. Works without the
+/// `tts-kokoro` feature too.
+///
+/// # Safety
+/// `voices_path` must be null or a NUL-terminated string; `buf` must be null
+/// or valid for `cap` bytes of writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rla_tts_list_voices(
+    voices_path: *const c_char,
+    buf: *mut u8,
+    cap: usize,
+) -> i32 {
+    guard(error::ERROR, || {
+        // SAFETY: forwarded from the caller's contract.
+        let path = match unsafe { path_arg(voices_path) } {
+            Ok(p) => p,
+            Err(code) => return code,
+        };
+        match tts::voices::Voices::load(&path) {
+            // SAFETY: forwarded from the caller's contract.
+            Ok(voices) => unsafe { error::copy_out(&voices.to_json(), buf, cap) },
+            Err(e) => fail(error::ERROR, e),
+        }
+    })
+}
+
+/// Stop whatever `handle` is saying and unload its model. 0 ok, -1 unknown
+/// handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn rla_tts_free(handle: i32) -> i32 {
+    guard(error::ERROR, || {
+        if TTS.free(handle) {
+            error::OK
+        } else {
+            fail(error::ERROR, format!("unknown speech handle {handle}"))
+        }
+    })
+}
+
+/// Copy the model's voices as a JSON array of
+/// `{"id","name","lang","language","gender","default"}` objects (ordered by
+/// id) into `buf`, like [`rla_last_error`]: returns the full byte length, or
+/// -1.
+///
+/// # Safety
+/// `buf` must be null or valid for `cap` bytes of writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rla_tts_voices(handle: i32, buf: *mut u8, cap: usize) -> i32 {
+    guard(error::ERROR, || match TTS.get(handle) {
+        // SAFETY: forwarded from the caller's contract.
+        Ok(h) => unsafe { error::copy_out(&h.voices_json(), buf, cap) },
+        Err(e) => fail(error::ERROR, e),
+    })
+}
+
+/// Synthesize `text` on the calling thread, handing each piece (about a
+/// sentence; mono `f32` at 24 kHz) to `on_chunk` as soon as it is ready.
+/// `voice` is a voice id (null or empty: the default voice); `speed` is
+/// 0.5–2 (1 is normal). Returns 0 when everything was synthesized, 1 when it
+/// stopped early (`rla_tts_cancel`, or `on_chunk` returned non-zero), -1 on
+/// error.
+///
+/// # Safety
+/// `text` must be a NUL-terminated string, `voice` null or one; `on_chunk`
+/// must be null or a function that is safe to call with `user_data` from this
+/// thread until the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rla_tts_synthesize(
+    handle: i32,
+    text: *const c_char,
+    voice: *const c_char,
+    speed: f32,
+    on_chunk: Option<RlaTtsChunkFn>,
+    user_data: *mut c_void,
+) -> i32 {
+    guard(error::ERROR, || {
+        // SAFETY: forwarded from the caller's contract.
+        let (text, voice) = match unsafe { speech_args(text, voice) } {
+            Ok(args) => args,
+            Err(code) => return code,
+        };
+        let Some(on_chunk) = on_chunk else {
+            return fail(error::ERROR, "on_chunk is null");
+        };
+        let h = match TTS.get(handle) {
+            Ok(h) => h,
+            Err(e) => return fail(error::ERROR, e),
+        };
+        let done = h.synthesize(&text, &voice, speed, &mut |pcm| {
+            // SAFETY: `pcm` is valid for the call; the callback's own safety
+            // is the caller's contract.
+            unsafe { on_chunk(pcm.as_ptr(), pcm.len(), user_data) == 0 }
+        });
+        match done {
+            Ok(true) => 0,
+            Ok(false) => 1,
+            Err(e) => fail(error::ERROR, e),
+        }
+    })
+}
+
+/// Say `text` on the default output device: returns at once (0) and speaks
+/// from a worker thread, starting as soon as the first sentence is
+/// synthesized. Replaces whatever `handle` is saying. `voice` and `speed` as
+/// for [`rla_tts_synthesize`]; `volume` is 0–1. -1 for an unknown handle or
+/// voice; a later failure (no output device, a model error) is reported by
+/// [`rla_tts_speaking`].
+///
+/// # Safety
+/// `text` must be a NUL-terminated string, `voice` null or one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rla_tts_speak(
+    handle: i32,
+    text: *const c_char,
+    voice: *const c_char,
+    speed: f32,
+    volume: f32,
+) -> i32 {
+    guard(error::ERROR, || {
+        // SAFETY: forwarded from the caller's contract.
+        let (text, voice) = match unsafe { speech_args(text, voice) } {
+            Ok(args) => args,
+            Err(code) => return code,
+        };
+        let spoken = TTS.get(handle).and_then(|h| {
+            h.speak(
+                Arc::new(cpal_io::CpalSpeechOutput),
+                &text,
+                &voice,
+                speed,
+                volume,
+            )
+        });
+        match spoken {
+            Ok(()) => error::OK,
+            Err(e) => fail(error::ERROR, e),
+        }
+    })
+}
+
+/// Stop what `handle` is saying (the output falls silent at once) and any
+/// `rla_tts_synthesize` call in flight on it (it returns 1 before its next
+/// piece). 0 ok, -1 unknown handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn rla_tts_cancel(handle: i32) -> i32 {
+    guard(error::ERROR, || match TTS.get(handle) {
+        Ok(h) => {
+            h.cancel();
+            error::OK
+        }
+        Err(e) => fail(error::ERROR, e),
+    })
+}
+
+/// 1 while a speech started with [`rla_tts_speak`] is being synthesized or
+/// played, 0 when silent. A speech that failed returns -1 once (message via
+/// [`rla_last_error`]), then 0. -1 for an unknown handle too.
+#[unsafe(no_mangle)]
+pub extern "C" fn rla_tts_speaking(handle: i32) -> i32 {
+    guard(error::ERROR, || {
+        match TTS.get(handle).and_then(|h| h.speaking()) {
+            Ok(speaking) => i32::from(speaking),
+            Err(e) => fail(error::ERROR, e),
+        }
+    })
+}
+
+/// The text and the voice of a speech call (a null voice is the default one).
+///
+/// # Safety
+/// `text` must be null or a NUL-terminated string, and so must `voice`.
+unsafe fn speech_args(text: *const c_char, voice: *const c_char) -> Result<(String, String), i32> {
+    // SAFETY: forwarded from the caller's contract.
+    let text = unsafe { text_arg(text, "text") }?;
+    let voice = if voice.is_null() {
+        String::new()
+    } else {
+        // SAFETY: forwarded from the caller's contract.
+        unsafe { text_arg(voice, "voice") }?
+    };
+    Ok((text, voice))
 }
 
 #[cfg(test)]
