@@ -18,20 +18,33 @@
 
 /// Live `rullama-homeauto` device registry and Semantic UI / tool bridge.
 pub mod home_bridge;
+/// Phase 2 AR smart glasses (`HudGlasses`) glanceable projection & gesture bridge.
+pub mod hud_glasses;
 /// `rullama-permission` policy, trust manager, and channel-bound audit bridge.
 pub mod permission_bridge;
 /// Phase 1 continuous voice/face presence authenticator with idle decay.
 pub mod presence;
+/// Phase 2 Spatial XR (`SpatialXr`) floating panels, `rtci-access` virtual monitors & handoff.
+pub mod spatial_xr;
 /// Voice turn pipeline (STT -> Agent -> Permission -> TTS with barge-in).
 pub mod voice_router;
 
 pub use home_bridge::{HomeAutoBridge, ManagedHomeDevice};
+pub use hud_glasses::{
+    GlassesDeviceClass, GlassesGestureEvent, HudBridgeAction, HudBudget, HudCard, HudFrame,
+    HudGlassesBridge, HudSeverity, project_widgets_to_hud,
+};
 pub use permission_bridge::{
     AuthorizationOutcome, PermissionTrustBridge, terminal_tier_to_trust_level,
 };
 pub use presence::{
     EnrolledUserProfile, PresenceAuthenticator, PresenceConfig, PresenceDecay, PresenceEvaluation,
     PresenceObservation, cosine_similarity,
+};
+pub use spatial_xr::{
+    DesktopHostOs, HandGazeEvent, SpatialPanel, SpatialPanelContent, SpatialPose,
+    SpatialVoiceIntent, SpatialWorkspace, SpatialWorkspaceAction, VirtualMonitorBinding,
+    XrHeadsetProfile, parse_spatial_voice_handoff,
 };
 pub use voice_router::{
     AgentBackend, AgentTurnPlan, LocalHomeIntentAgent, MainframeVoiceRouter, RequestedToolCall,

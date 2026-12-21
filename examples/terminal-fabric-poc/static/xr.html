@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="futuristic">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Brainwires Spatial XR Terminal (Quest 3 / Vision Pro / Android XR)</title>
+  <link rel="stylesheet" href="/skins.css" />
+  <style>
+    body.xr-body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at 50% 20%, #0d2a38 0%, #050c12 72%);
+      color: #e6f7f5;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    .xr-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      background: rgba(7, 21, 28, 0.82);
+      border-bottom: 1px solid rgba(80, 227, 210, 0.28);
+      backdrop-filter: blur(12px);
+      position: relative;
+      z-index: 10;
+    }
+    .xr-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .xr-btn {
+      background: rgba(80, 227, 210, 0.14);
+      border: 1px solid rgba(80, 227, 210, 0.45);
+      color: #e6f7f5;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .xr-btn:hover { background: rgba(80, 227, 210, 0.28); }
+    .xr-stage {
+      position: relative;
+      width: 100vw;
+      height: calc(100vh - 58px);
+      perspective: 1200px;
+      overflow: hidden;
+    }
+    #xr-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .spatial-panel {
+      position: absolute;
+      width: 340px;
+      min-height: 210px;
+      background: rgba(7, 21, 28, 0.88);
+      border: 1px solid rgba(80, 227, 210, 0.48);
+      border-radius: 16px;
+      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(14px);
+      transform-style: preserve-3d;
+      transition: box-shadow 0.15s ease, border-color 0.15s ease;
+    }
+    .spatial-panel.focused {
+      border-color: #50e3d2;
+      box-shadow: 0 0 0 2px rgba(80, 227, 210, 0.45), 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    .spatial-panel-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(80, 227, 210, 0.22);
+      cursor: grab;
+      user-select: none;
+      font-weight: 600;
+      font-size: 13px;
+      letter-spacing: 0.04em;
+    }
+    .spatial-panel-body {
+      padding: 12px 14px;
+      display: grid;
+      gap: 10px;
+    }
+    .spatial-video {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #02080c;
+      border-radius: 10px;
+      object-fit: cover;
+    }
+    .xr-status { font-size: 12px; opacity: 0.85; }
+  </style>
+</head>
+<body class="xr-body">
+  <header class="xr-topbar">
+    <div>
+      <strong>Brainwires Spatial XR Terminal</strong>
+      <span id="xr-status" class="xr-status"> — Connecting to mainframe…</span>
+    </div>
+    <div class="xr-controls">
+      <button id="btn-enter-xr" class="xr-btn" type="button">Enter WebXR (AR/VR)</button>
+      <button id="btn-add-monitor" class="xr-btn" type="button">+ rtci-access Virtual Monitor</button>
+      <button id="btn-pull-room" class="xr-btn" type="button">Voice: Pull Living Room Diagnostics</button>
+      <select id="xr-skin" class="xr-btn" aria-label="Skin">
+        <option value="futuristic">Futuristic</option>
+        <option value="industrial">Industrial</option>
+        <option value="minimal">Minimal</option>
+      </select>
+    </div>
+  </header>
+
+  <main id="xr-stage" class="xr-stage">
+    <canvas id="xr-canvas"></canvas>
+  </main>
+
+  <script src="/xr.js"></script>
+</body>
+</html>
