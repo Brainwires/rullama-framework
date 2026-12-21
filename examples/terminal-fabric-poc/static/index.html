@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="futuristic" data-form="desktop">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Brainwires Terminal Fabric — Thin Terminal</title>
+  <link rel="stylesheet" href="/skins.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="pulse-dot" id="connDot"></span>
+      <div>
+        <div class="brand-title">BRAINWIRES TERMINAL FABRIC</div>
+        <div class="brand-sub" id="connStatus">Connecting via rtci WebRTC…</div>
+      </div>
+    </div>
+
+    <div class="controls-bar">
+      <label class="ctrl-group">
+        <span>Terminal</span>
+        <input id="terminalNameInput" type="text" maxlength="28" />
+      </label>
+
+      <label class="ctrl-group">
+        <span>Form</span>
+        <select id="formFactorSelect">
+          <option value="desktop">Desktop</option>
+          <option value="phone">Phone</option>
+          <option value="wall_panel">Wall Panel</option>
+          <option value="tv">Living Room TV</option>
+          <option value="spatial_xr">Spatial XR</option>
+          <option value="hud_glasses">HUD Glasses</option>
+        </select>
+      </label>
+
+      <div class="skin-switcher" role="group" aria-label="Skin">
+        <button data-skin-btn="futuristic" class="active">Futuristic</button>
+        <button data-skin-btn="industrial">Industrial</button>
+        <button data-skin-btn="minimal">Minimal</button>
+      </div>
+
+      <button id="enrollPasskeyBtn" class="btn-outline" title="Register Touch ID / Face ID Passkey">
+        Register Passkey
+      </button>
+    </div>
+  </header>
+
+  <section class="telemetry-strip">
+    <div class="pill" id="bindingPill">DTLS RFC 9266: pending…</div>
+    <div class="pill" id="trustPill">Trust: —</div>
+    <div class="pill" id="floorPill">Voice Floor: Idle</div>
+    <div class="pill" id="peersPill">Peers: 0</div>
+    <button id="micBtn" class="btn-small">Enable Opus Mic</button>
+  </section>
+
+  <div id="handoffBanner" class="handoff-banner hidden"></div>
+  <div id="toastBanner" class="toast-banner hidden"></div>
+
+  <main id="surfaceContainer" class="surface-container"></main>
+
+  <footer class="command-dock">
+    <form id="commandForm" class="command-form">
+      <button type="button" id="speechBtn" class="btn-outline" title="Browser voice command">
+        Speak
+      </button>
+      <input
+        id="commandInput"
+        type="text"
+        placeholder='Say or type: "Set living room to 74", "Move climate to TV", "Unlock front door"…'
+        autocomplete="off"
+      />
+      <button type="submit" class="btn-primary">Send</button>
+    </form>
+    <div class="quick-chips">
+      <button type="button" class="chip" data-cmd="Set living room to 74">Set living room to 74°F</button>
+      <button type="button" class="chip" data-cmd="Turn off kitchen lights">Kitchen lights off</button>
+      <button type="button" class="chip" data-cmd="Show climate">Show Climate</button>
+      <button type="button" class="chip" data-cmd="Show network diagnostics">Show Network</button>
+      <button type="button" class="chip" data-cmd="Move climate to peer">Move Climate → Peer</button>
+      <button type="button" class="chip chip-danger" data-cmd="Unlock front door">Unlock Front Door (Passkey)</button>
+    </div>
+  </footer>
+
+  <!-- Hidden remote audio sink for mainframe Opus TTS / chimes -->
+  <audio id="remoteAudio" autoplay playsinline></audio>
+
+  <!-- Hardware Passkey Step-Up Modal -->
+  <div id="stepUpModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-eyebrow">DTLS RFC 9266 CHANNEL-BOUND STEP-UP</div>
+      <h2 id="stepUpTitle">Verify Hardware Passkey</h2>
+      <p id="stepUpSummary" class="modal-summary"></p>
+      <div class="modal-crypto">
+        <div><span>Channel Binding:</span> <code id="stepUpBinding"></code></div>
+        <div><span>Challenge ID:</span> <code id="stepUpChallengeId"></code></div>
+      </div>
+      <div class="modal-actions">
+        <button id="stepUpCancelBtn" class="btn-outline">Cancel</button>
+        <button id="stepUpVerifyBtn" class="btn-danger">Verify with Touch ID / Face ID</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

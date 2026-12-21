@@ -1,0 +1,42 @@
+[package]
+name = "terminal-fabric-poc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Phase 0 vertical slice of Brainwires Terminal Fabric: Mac mainframe <-> Phone & Browser thin terminals over rtci + rtci-terminal"
+
+[[bin]]
+name = "terminal-fabric-mainframe"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned to Brainwires/rtci master (includes PR #203: RFC 9266 channel binding + rtci-terminal).
+rtci = { git = "https://github.com/Brainwires/rtci", rev = "4a8ca85b2e5b1478920ffd80666d8461a690909c" }
+rtci-terminal = { git = "https://github.com/Brainwires/rtci", rev = "4a8ca85b2e5b1478920ffd80666d8461a690909c" }
+rtci-audio = { git = "https://github.com/Brainwires/rtci", rev = "4a8ca85b2e5b1478920ffd80666d8461a690909c", features = ["opus"] }
+rtci-video = { git = "https://github.com/Brainwires/rtci", rev = "4a8ca85b2e5b1478920ffd80666d8461a690909c", features = ["engine", "vp8"] }
+
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+rand = "0.9"
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Keep pure-Rust VP8 encoding snappy in debug builds too.
+[profile.dev.package.vp8-encoder]
+opt-level = 2
+[profile.dev.package.rtci-video]
+opt-level = 2
