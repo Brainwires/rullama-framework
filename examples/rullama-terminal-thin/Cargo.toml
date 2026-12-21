@@ -1,0 +1,27 @@
+[package]
+name = "rullama-terminal-thin"
+publish = false
+description = "Phase 2 native thin terminal client for Raspberry Pi wall touch panels, HDMI TV boxes (10-foot D-pad/IR/CEC remote + local wake-word gate), and AR smart glasses companion mode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "rullama_terminal_thin"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rullama-terminal-thin"
+path = "src/main.rs"
+
+[dependencies]
+rullama-homeauto = { workspace = true }
+
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }

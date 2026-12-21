@@ -44,8 +44,10 @@ use crate::webauthn::{PasskeyRegistry, WebAuthnStepUpVerifier};
 use crate::webrtc::{PeerCommand, PeerEvent, detect_lan_ipv4, spawn_terminal_peer};
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
+const XR_HTML: &str = include_str!("../static/xr.html");
 const SKINS_CSS: &str = include_str!("../static/skins.css");
 const APP_JS: &str = include_str!("../static/app.js");
+const XR_JS: &str = include_str!("../static/xr.js");
 
 /// CLI options for the Brainwires Terminal Fabric Phase 0 Mainframe.
 #[derive(Debug, Parser)]
@@ -217,8 +219,10 @@ async fn main() -> Result<()> {
 
     let app = Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/xr", get(|| async { Html(XR_HTML) }))
         .route("/skins.css", get(serve_css))
         .route("/app.js", get(serve_js))
+        .route("/xr.js", get(serve_xr_js))
         .route("/ws/signal", get(ws_signal_handler))
         .route("/api/webauthn/register", post(register_passkey_handler))
         .with_state(state);
@@ -277,6 +281,17 @@ async fn serve_js() -> Response {
             "application/javascript; charset=utf-8",
         )],
         APP_JS,
+    )
+        .into_response()
+}
+
+async fn serve_xr_js() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        XR_JS,
     )
         .into_response()
 }
