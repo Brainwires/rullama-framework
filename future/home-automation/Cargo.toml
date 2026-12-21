@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["rullama-homeauto", "matter-tool"]
+members = ["matter-tool"]
 
 [workspace.package]
 version = "0.11.0"

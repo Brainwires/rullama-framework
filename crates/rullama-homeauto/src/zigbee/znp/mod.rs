@@ -349,31 +349,7 @@ impl ZigbeeCoordinator for ZnpCoordinator {
     }
 }
 
-/// Encode an [`AttributeValue`] to a `(ZCL type id, encoded bytes)` pair.
+/// Encode an [`AttributeValue`] to a `(ZCL type id, encoded bytes)` pair via the shared ZCL codec.
 fn encode_zcl_value(value: &AttributeValue) -> HomeAutoResult<(u8, Vec<u8>)> {
-    Ok(match value {
-        AttributeValue::Bool(v) => (0x10, vec![*v as u8]),
-        AttributeValue::U8(v) => (0x20, vec![*v]),
-        AttributeValue::U16(v) => (0x21, v.to_le_bytes().to_vec()),
-        AttributeValue::U32(v) => (0x23, v.to_le_bytes().to_vec()),
-        AttributeValue::I8(v) => (0x28, vec![*v as u8]),
-        AttributeValue::I16(v) => (0x29, v.to_le_bytes().to_vec()),
-        AttributeValue::I32(v) => (0x2B, v.to_le_bytes().to_vec()),
-        AttributeValue::String(s) => {
-            let bytes = s.as_bytes();
-            let mut out = vec![bytes.len() as u8];
-            out.extend_from_slice(bytes);
-            (0x42, out)
-        }
-        AttributeValue::Bytes(b) => {
-            let mut out = vec![b.len() as u8];
-            out.extend_from_slice(b);
-            (0x41, out)
-        }
-        _ => {
-            return Err(HomeAutoError::Unsupported(format!(
-                "ZCL encoding not implemented for {value:?}"
-            )));
-        }
-    })
+    crate::zigbee::clusters::encode_zcl_value(value)
 }

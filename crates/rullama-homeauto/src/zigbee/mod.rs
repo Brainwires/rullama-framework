@@ -45,7 +45,7 @@ pub trait ZigbeeCoordinator: Send + Sync {
     async fn devices(&self) -> HomeAutoResult<Vec<ZigbeeDevice>>;
 
     /// Read a ZCL attribute. The request is sent synchronously; the attribute value
-    /// arrives asynchronously through [`events`] as an [`HomeAutoEvent::AttributeChanged`].
+    /// arrives asynchronously through [`Self::events`] as a [`HomeAutoEvent::AttributeChanged`].
     /// Returns `AttributeValue::Null` immediately after confirming the send succeeded.
     async fn read_attribute(
         &self,

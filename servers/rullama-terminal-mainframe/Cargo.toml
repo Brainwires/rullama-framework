@@ -1,0 +1,34 @@
+[package]
+name = "rullama-terminal-mainframe"
+publish = false
+description = "Phase 1 Brainwires Terminal Fabric mainframe orchestrator: wires rullama-permission, rullama-homeauto, rullama-memory, Whisper/Kokoro speech hooks, and continuous presence trust to rtci-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "rullama_terminal_mainframe"
+path = "src/lib.rs"
+
+[dependencies]
+rullama-core = { workspace = true }
+rullama-homeauto = { workspace = true }
+rullama-permission = { workspace = true }
+rullama-provider-speech = { workspace = true, features = ["native"] }
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["full", "test-util"] }

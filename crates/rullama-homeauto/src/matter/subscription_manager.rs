@@ -19,6 +19,7 @@
 use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use super::clusters::AttributePath;
 
@@ -42,6 +43,8 @@ pub struct Subscription {
     pub max_interval: u16,
     /// Whether the controller requested fabric-filtered reporting.
     pub fabric_filtered: bool,
+    /// Last timestamp a `ReportData` or heartbeat was sent on this subscription.
+    pub last_reported_at: Instant,
 }
 
 /// Thread-safe registry of active subscriptions.
@@ -85,6 +88,7 @@ impl SubscriptionManager {
             min_interval,
             max_interval,
             fabric_filtered,
+            last_reported_at: Instant::now(),
         };
         self.subscriptions
             .lock()
@@ -109,6 +113,46 @@ impl SubscriptionManager {
                 sub.attribute_paths
                     .iter()
                     .any(|p| path_matches(p, endpoint, cluster, attribute))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Remove a single subscription by its assigned identifier.
+    pub fn remove(&self, subscription_id: u32) -> bool {
+        let mut guard = self
+            .subscriptions
+            .lock()
+            .expect("subscription mutex poisoned");
+        let before = guard.len();
+        guard.retain(|sub| sub.id != subscription_id);
+        guard.len() < before
+    }
+
+    /// Update `last_reported_at` after transmitting a `ReportData` or keep-alive heartbeat.
+    pub fn mark_reported(&self, subscription_id: u32, now: Instant) {
+        let mut guard = self
+            .subscriptions
+            .lock()
+            .expect("subscription mutex poisoned");
+        if let Some(sub) = guard.iter_mut().find(|s| s.id == subscription_id) {
+            sub.last_reported_at = now;
+        }
+    }
+
+    /// Return every subscription whose `max_interval` ceiling has elapsed since `last_reported_at`
+    /// and therefore needs a keep-alive `ReportData` heartbeat per Matter spec §8.5.
+    pub fn due_for_heartbeat(&self, now: Instant) -> Vec<Subscription> {
+        let guard = self
+            .subscriptions
+            .lock()
+            .expect("subscription mutex poisoned");
+        guard
+            .iter()
+            .filter(|sub| {
+                sub.max_interval > 0
+                    && now.saturating_duration_since(sub.last_reported_at)
+                        >= Duration::from_secs(u64::from(sub.max_interval))
             })
             .cloned()
             .collect()

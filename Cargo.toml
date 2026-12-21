@@ -24,6 +24,7 @@ members = [
     "crates/rullama-provider-speech",
     "crates/rullama-call-policy",
     "crates/rullama-hardware",
+    "crates/rullama-homeauto",
     "crates/rullama-audio-ffi",
     "crates/rullama-finetune",
     "crates/rullama-test-fixtures",
@@ -44,6 +45,7 @@ members = [
     "servers/rullama-brain-server",
     "servers/rullama-rag-server",
     "servers/rullama-issues",
+    "servers/rullama-terminal-mainframe",
     "integrations/reload-daemon",
     "examples/agent-chat",
     "examples/audio-demo-ffi",
@@ -100,6 +102,7 @@ rullama-provider = { path = "crates/rullama-provider", version = "0.12.0", defau
 rullama-provider-speech = { path = "crates/rullama-provider-speech", version = "0.12.0", default-features = false }
 rullama-call-policy = { path = "crates/rullama-call-policy", version = "0.12.0", default-features = false }
 rullama-hardware = { path = "crates/rullama-hardware", version = "0.12.0" }
+rullama-homeauto = { path = "crates/rullama-homeauto", version = "0.12.0", default-features = false }
 rullama-finetune = { path = "crates/rullama-finetune", version = "0.12.0" }
 rullama-datasets = { path = "crates/rullama-datasets", version = "0.12.0", default-features = false }
 # `rullama-finetune-local` and `rullama-training` were moved out of this

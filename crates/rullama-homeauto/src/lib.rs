@@ -1,3 +1,5 @@
+/// Protocol-agnostic mapping of [`HomeDevice`] capabilities to AI tools and Semantic UI widgets.
+pub mod bridge;
 /// Error types shared across all home automation sub-modules.
 pub mod error;
 /// Shared domain types: [`HomeDevice`], [`HomeAutoEvent`], [`AttributeValue`], [`Capability`].
