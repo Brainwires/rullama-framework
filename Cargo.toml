@@ -53,6 +53,7 @@ members = [
     "examples/voice-assistant",
     "integrations/claude-brain",
     "examples/rullama-web-search-agent",
+    "examples/rullama-terminal-thin",
     "xtask",
 ]
 exclude = [
