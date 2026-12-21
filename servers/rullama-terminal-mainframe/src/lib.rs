@@ -20,10 +20,14 @@
 pub mod home_bridge;
 /// Phase 2 AR smart glasses (`HudGlasses`) glanceable projection & gesture bridge.
 pub mod hud_glasses;
+/// Phase 3 cross-modal `abs-capture-time` phoneme-viseme & 3D face liveness verifier.
+pub mod liveness;
 /// `rullama-permission` policy, trust manager, and channel-bound audit bridge.
 pub mod permission_bridge;
 /// Phase 1 continuous voice/face presence authenticator with idle decay.
 pub mod presence;
+/// Phase 3 sandboxed signed community Skin Pack format & registry.
+pub mod skin_pack;
 /// Phase 2 Spatial XR (`SpatialXr`) floating panels, `rtci-access` virtual monitors & handoff.
 pub mod spatial_xr;
 /// Voice turn pipeline (STT -> Agent -> Permission -> TTS with barge-in).
@@ -34,12 +38,24 @@ pub use hud_glasses::{
     GlassesDeviceClass, GlassesGestureEvent, HudBridgeAction, HudBudget, HudCard, HudFrame,
     HudGlassesBridge, HudSeverity, project_widgets_to_hud,
 };
+pub use liveness::{
+    AudioLivenessFrame, CrossModalLivenessConfig, CrossModalLivenessVerifier, LivenessAssessment,
+    LivenessRejection, VideoLivenessFrame, compute_acoustic_envelope, ms_to_ntp_32_32,
+    ntp_delta_ms, pearson_correlation,
+};
 pub use permission_bridge::{
     AuthorizationOutcome, PermissionTrustBridge, terminal_tier_to_trust_level,
 };
 pub use presence::{
     EnrolledUserProfile, PresenceAuthenticator, PresenceConfig, PresenceDecay, PresenceEvaluation,
     PresenceObservation, cosine_similarity,
+};
+pub use skin_pack::{
+    DesignTokens, EarconEvent, EarconWaveform, FormFactorLayoutRule, MAX_PRIMITIVES_PER_TEMPLATE,
+    MAX_SKIN_PACK_BYTES, MAX_VECTOR_TEMPLATES, ProceduralEarcon, SKIN_PACK_DIGEST_DOMAIN,
+    SKIN_PACK_SCHEMA_VERSION, SignedSkinPack, SkinFormFactor, SkinPackError, SkinPackManifest,
+    SkinPackRegistry, VectorComponentTemplate, VectorPrimitive, VoicePersonaSpec,
+    builtin_futuristic_skin, builtin_industrial_skin, builtin_minimal_skin, sign_skin_pack,
 };
 pub use spatial_xr::{
     DesktopHostOs, HandGazeEvent, SpatialPanel, SpatialPanelContent, SpatialPose,

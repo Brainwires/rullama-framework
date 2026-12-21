@@ -22,13 +22,19 @@ rullama-provider-speech = { workspace = true, features = ["native"] }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
+ecdsa = { workspace = true }
+hex = { workspace = true }
+p256 = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+rand_core = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
