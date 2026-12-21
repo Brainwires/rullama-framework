@@ -58,6 +58,8 @@ exclude = [
     # the harness's native build never pulls in wgpu. See engine/Cargo.toml.
     "engine",
     "future",
+    # Standalone Phase 0 Terminal Fabric vertical-slice PoC (depends on rtci + rtci-terminal).
+    "examples/terminal-fabric-poc",
 ]
 resolver = "2"
 
