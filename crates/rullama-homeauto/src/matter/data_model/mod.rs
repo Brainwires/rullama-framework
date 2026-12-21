@@ -2,11 +2,11 @@
 //!
 //! This module forms Phase 6 of the Matter 1.3 protocol stack. It provides:
 //!
-//! - [`ClusterServer`] trait — uniform interface for serving a single cluster.
-//! - [`DataModelNode`] — routes read/write/invoke requests to the right cluster.
-//! - [`Privilege`] — access privilege levels (Matter spec §6.6.5.1).
-//! - [`acl`] — Access Control List enforcement.
-//! - [`clusters`] — commissioning and basic-information cluster servers.
+//! - `ClusterServer` trait — uniform interface for serving a single cluster.
+//! - `DataModelNode` — routes read/write/invoke requests to the right cluster.
+//! - `Privilege` — access privilege levels (Matter spec §6.6.5.1).
+//! - `acl` — Access Control List enforcement.
+//! - `clusters` — commissioning and basic-information cluster servers.
 
 /// Access-control-list entries + enforcement (Matter ACL cluster).
 pub mod acl;

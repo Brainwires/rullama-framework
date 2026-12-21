@@ -4,8 +4,212 @@
 //! to pass to `ZigbeeCoordinator::invoke_command`, or `(cluster_id, attr_id)`
 //! for attribute reads/writes. Constants match the ZCL Library Specification.
 
+use super::super::error::{HomeAutoError, HomeAutoResult};
 use super::super::types::AttributeValue;
 use super::types::cluster_id;
+
+// ── ZCL Data Type IDs (Zigbee Cluster Library Spec Table 2-10) ───────────────
+
+/// ZCL `0x00` — No data / Null.
+pub const ZCL_TYPE_NO_DATA: u8 = 0x00;
+/// ZCL `0x10` — Boolean (1 byte).
+pub const ZCL_TYPE_BOOL: u8 = 0x10;
+/// ZCL `0x20` — Unsigned 8-bit integer.
+pub const ZCL_TYPE_UINT8: u8 = 0x20;
+/// ZCL `0x21` — Unsigned 16-bit integer (LE).
+pub const ZCL_TYPE_UINT16: u8 = 0x21;
+/// ZCL `0x23` — Unsigned 32-bit integer (LE).
+pub const ZCL_TYPE_UINT32: u8 = 0x23;
+/// ZCL `0x27` — Unsigned 64-bit integer (LE).
+pub const ZCL_TYPE_UINT64: u8 = 0x27;
+/// ZCL `0x28` — Signed 8-bit integer.
+pub const ZCL_TYPE_INT8: u8 = 0x28;
+/// ZCL `0x29` — Signed 16-bit integer (LE).
+pub const ZCL_TYPE_INT16: u8 = 0x29;
+/// ZCL `0x2B` — Signed 32-bit integer (LE).
+pub const ZCL_TYPE_INT32: u8 = 0x2B;
+/// ZCL `0x30` — 8-bit enumeration.
+pub const ZCL_TYPE_ENUM8: u8 = 0x30;
+/// ZCL `0x31` — 16-bit enumeration (LE).
+pub const ZCL_TYPE_ENUM16: u8 = 0x31;
+/// ZCL `0x39` — Single-precision IEEE 754 float (4 bytes LE).
+pub const ZCL_TYPE_SINGLE: u8 = 0x39;
+/// ZCL `0x3A` — Double-precision IEEE 754 float (8 bytes LE).
+pub const ZCL_TYPE_DOUBLE: u8 = 0x3A;
+/// ZCL `0x41` — Octet string (1-byte length prefix, max 254 bytes).
+pub const ZCL_TYPE_OCTET_STRING: u8 = 0x41;
+/// ZCL `0x42` — Character string (1-byte length prefix, max 254 bytes).
+pub const ZCL_TYPE_CHAR_STRING: u8 = 0x42;
+/// ZCL `0x43` — Long octet string (2-byte LE length prefix, max 65534 bytes).
+pub const ZCL_TYPE_LONG_OCTET_STRING: u8 = 0x43;
+/// ZCL `0x44` — Long character string (2-byte LE length prefix, max 65534 bytes).
+pub const ZCL_TYPE_LONG_CHAR_STRING: u8 = 0x44;
+
+/// Encode any [`AttributeValue`] into its ZCL `(data_type_id, little_endian_bytes)` pair per
+/// ZCL Specification Table 2-10.
+///
+/// Strings and byte buffers up to 254 bytes use `0x42`/`0x41` (1-byte length prefix); larger
+/// payloads up to 65,534 bytes automatically upgrade to `0x44`/`0x43` (2-byte LE length prefix).
+pub fn encode_zcl_value(value: &AttributeValue) -> HomeAutoResult<(u8, Vec<u8>)> {
+    Ok(match value {
+        AttributeValue::Null => (ZCL_TYPE_NO_DATA, Vec::new()),
+        AttributeValue::Bool(v) => (ZCL_TYPE_BOOL, vec![u8::from(*v)]),
+        AttributeValue::U8(v) => (ZCL_TYPE_UINT8, vec![*v]),
+        AttributeValue::U16(v) => (ZCL_TYPE_UINT16, v.to_le_bytes().to_vec()),
+        AttributeValue::U32(v) => (ZCL_TYPE_UINT32, v.to_le_bytes().to_vec()),
+        AttributeValue::U64(v) => (ZCL_TYPE_UINT64, v.to_le_bytes().to_vec()),
+        AttributeValue::I8(v) => (ZCL_TYPE_INT8, vec![*v as u8]),
+        AttributeValue::I16(v) => (ZCL_TYPE_INT16, v.to_le_bytes().to_vec()),
+        AttributeValue::I32(v) => (ZCL_TYPE_INT32, v.to_le_bytes().to_vec()),
+        AttributeValue::F32(v) => (ZCL_TYPE_SINGLE, v.to_le_bytes().to_vec()),
+        AttributeValue::F64(v) => (ZCL_TYPE_DOUBLE, v.to_le_bytes().to_vec()),
+        AttributeValue::String(s) => {
+            let bytes = s.as_bytes();
+            if bytes.len() <= 0xFE {
+                let mut out = Vec::with_capacity(1 + bytes.len());
+                out.push(bytes.len() as u8);
+                out.extend_from_slice(bytes);
+                (ZCL_TYPE_CHAR_STRING, out)
+            } else if bytes.len() <= 0xFFFE {
+                let mut out = Vec::with_capacity(2 + bytes.len());
+                out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                out.extend_from_slice(bytes);
+                (ZCL_TYPE_LONG_CHAR_STRING, out)
+            } else {
+                return Err(HomeAutoError::FrameError(format!(
+                    "ZCL string length {} exceeds 65534 bytes",
+                    bytes.len()
+                )));
+            }
+        }
+        AttributeValue::Bytes(b) => {
+            if b.len() <= 0xFE {
+                let mut out = Vec::with_capacity(1 + b.len());
+                out.push(b.len() as u8);
+                out.extend_from_slice(b);
+                (ZCL_TYPE_OCTET_STRING, out)
+            } else if b.len() <= 0xFFFE {
+                let mut out = Vec::with_capacity(2 + b.len());
+                out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+                out.extend_from_slice(b);
+                (ZCL_TYPE_LONG_OCTET_STRING, out)
+            } else {
+                return Err(HomeAutoError::FrameError(format!(
+                    "ZCL octet string length {} exceeds 65534 bytes",
+                    b.len()
+                )));
+            }
+        }
+    })
+}
+
+/// Decode a ZCL attribute value from `(data_type_id, bytes)` returning `(value, bytes_consumed)`.
+pub fn decode_zcl_value(data_type: u8, bytes: &[u8]) -> HomeAutoResult<(AttributeValue, usize)> {
+    let need = |n: usize| -> HomeAutoResult<&[u8]> {
+        bytes.get(..n).ok_or_else(|| {
+            HomeAutoError::FrameError(format!(
+                "ZCL type {data_type:#04x} requires {n} bytes, got {}",
+                bytes.len()
+            ))
+        })
+    };
+
+    match data_type {
+        ZCL_TYPE_NO_DATA => Ok((AttributeValue::Null, 0)),
+        ZCL_TYPE_BOOL => {
+            let b = need(1)?[0];
+            if b == 0xFF {
+                Ok((AttributeValue::Null, 1))
+            } else {
+                Ok((AttributeValue::Bool(b != 0), 1))
+            }
+        }
+        ZCL_TYPE_UINT8 | ZCL_TYPE_ENUM8 | 0x18 => Ok((AttributeValue::U8(need(1)?[0]), 1)),
+        ZCL_TYPE_UINT16 | ZCL_TYPE_ENUM16 | 0x19 => {
+            let s = need(2)?;
+            Ok((AttributeValue::U16(u16::from_le_bytes([s[0], s[1]])), 2))
+        }
+        ZCL_TYPE_UINT32 | 0x1B => {
+            let s = need(4)?;
+            Ok((
+                AttributeValue::U32(u32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+                4,
+            ))
+        }
+        ZCL_TYPE_UINT64 | 0x1F => {
+            let s = need(8)?;
+            let arr: [u8; 8] = s.try_into().unwrap();
+            Ok((AttributeValue::U64(u64::from_le_bytes(arr)), 8))
+        }
+        ZCL_TYPE_INT8 => Ok((AttributeValue::I8(need(1)?[0] as i8), 1)),
+        ZCL_TYPE_INT16 => {
+            let s = need(2)?;
+            Ok((AttributeValue::I16(i16::from_le_bytes([s[0], s[1]])), 2))
+        }
+        ZCL_TYPE_INT32 => {
+            let s = need(4)?;
+            Ok((
+                AttributeValue::I32(i32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+                4,
+            ))
+        }
+        ZCL_TYPE_SINGLE => {
+            let s = need(4)?;
+            Ok((
+                AttributeValue::F32(f32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+                4,
+            ))
+        }
+        ZCL_TYPE_DOUBLE => {
+            let s = need(8)?;
+            let arr: [u8; 8] = s.try_into().unwrap();
+            Ok((AttributeValue::F64(f64::from_le_bytes(arr)), 8))
+        }
+        ZCL_TYPE_OCTET_STRING => {
+            let len = need(1)?[0];
+            if len == 0xFF {
+                return Ok((AttributeValue::Null, 1));
+            }
+            let total = 1 + usize::from(len);
+            let s = need(total)?;
+            Ok((AttributeValue::Bytes(s[1..total].to_vec()), total))
+        }
+        ZCL_TYPE_CHAR_STRING => {
+            let len = need(1)?[0];
+            if len == 0xFF {
+                return Ok((AttributeValue::Null, 1));
+            }
+            let total = 1 + usize::from(len);
+            let s = need(total)?;
+            let text = String::from_utf8_lossy(&s[1..total]).into_owned();
+            Ok((AttributeValue::String(text), total))
+        }
+        ZCL_TYPE_LONG_OCTET_STRING => {
+            let hdr = need(2)?;
+            let len = u16::from_le_bytes([hdr[0], hdr[1]]);
+            if len == 0xFFFF {
+                return Ok((AttributeValue::Null, 2));
+            }
+            let total = 2 + usize::from(len);
+            let s = need(total)?;
+            Ok((AttributeValue::Bytes(s[2..total].to_vec()), total))
+        }
+        ZCL_TYPE_LONG_CHAR_STRING => {
+            let hdr = need(2)?;
+            let len = u16::from_le_bytes([hdr[0], hdr[1]]);
+            if len == 0xFFFF {
+                return Ok((AttributeValue::Null, 2));
+            }
+            let total = 2 + usize::from(len);
+            let s = need(total)?;
+            let text = String::from_utf8_lossy(&s[2..total]).into_owned();
+            Ok((AttributeValue::String(text), total))
+        }
+        other => Err(HomeAutoError::Unsupported(format!(
+            "unsupported ZCL data type {other:#04x}"
+        ))),
+    }
+}
 
 // ── On/Off cluster (0x0006) ──────────────────────────────────────────────────
 
@@ -259,5 +463,34 @@ mod tests {
         assert_eq!(cmd, CMD_COLOR_MOVE_TO_COLOR_TEMP);
         // mireds 300 LE + transition 20 LE
         assert_eq!(payload, vec![0x2C, 0x01, 0x14, 0x00]);
+    }
+
+    #[test]
+    fn zcl_value_round_trips_every_attribute_variant_and_long_strings() {
+        let cases = vec![
+            AttributeValue::Null,
+            AttributeValue::Bool(true),
+            AttributeValue::Bool(false),
+            AttributeValue::U8(42),
+            AttributeValue::U16(51234),
+            AttributeValue::U32(0xDEAD_BEEF),
+            AttributeValue::U64(0x0123_4567_89AB_CDEF),
+            AttributeValue::I8(-12),
+            AttributeValue::I16(-2350),
+            AttributeValue::I32(-999_111),
+            AttributeValue::F32(72.5),
+            AttributeValue::F64(std::f64::consts::PI),
+            AttributeValue::String("Living Room".to_owned()),
+            AttributeValue::String("x".repeat(300)),
+            AttributeValue::Bytes(vec![1, 2, 3, 4]),
+            AttributeValue::Bytes(vec![0xAB; 300]),
+        ];
+
+        for expected in cases {
+            let (ty, encoded) = encode_zcl_value(&expected).expect("encode");
+            let (decoded, consumed) = decode_zcl_value(ty, &encoded).expect("decode");
+            assert_eq!(consumed, encoded.len());
+            assert_eq!(decoded, expected);
+        }
     }
 }

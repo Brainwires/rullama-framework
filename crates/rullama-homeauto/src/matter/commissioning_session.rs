@@ -21,10 +21,7 @@
 //! emit observable transitions via a broadcast channel so callers (UIs,
 //! tests) can observe progress without polling.
 //!
-//! **Status:** stages 1–3 are fully implemented by
-//! [`super::controller::MatterController`]. Stages 4–6 are not yet wired
-//! through the controller; the state machine here captures the intended
-//! transitions so future extensions plug in naturally.
+//! **Status:** stages 1–3 are implemented by `MatterController` (`crate::matter::controller`).
 
 use std::fmt;
 use std::net::SocketAddr;

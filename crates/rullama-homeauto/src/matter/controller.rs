@@ -13,7 +13,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
+use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::BroadcastStream;
 use tracing::{debug, info, warn};
 
 use super::clusters;
@@ -24,7 +26,7 @@ use super::discovery::operational::{OperationalBrowser, derive_compressed_fabric
 use super::fabric::{FabricIndex, FabricManager};
 use super::interaction_model::{
     ImOpcode, InteractionStatus, InvokeRequest, InvokeResponse, InvokeResponseItem, ReadRequest,
-    ReportData,
+    ReportData, SubscribeRequest, SubscribeResponse,
 };
 use super::secure_channel::{
     CaseInitiator, EstablishedSession, PaseCommissioner, SECURE_CHANNEL_PROTOCOL_ID,
@@ -87,6 +89,7 @@ pub struct MatterController {
     _fabric_name: String,
     storage_path: std::path::PathBuf,
     inner: Arc<Mutex<ControllerInner>>,
+    event_tx: broadcast::Sender<HomeAutoEvent>,
 }
 
 impl MatterController {
@@ -98,6 +101,7 @@ impl MatterController {
             .map_err(HomeAutoError::Io)?;
         let fabric_name = fabric_name.into();
         info!("MatterController initialised (fabric: {})", fabric_name);
+        let (event_tx, _) = broadcast::channel(256);
         Ok(Self {
             _fabric_name: fabric_name,
             storage_path: storage_path.to_path_buf(),
@@ -106,6 +110,7 @@ impl MatterController {
                 _next_node_id: 1,
                 session_cache: HashMap::new(),
             })),
+            event_tx,
         })
     }
 
@@ -584,6 +589,13 @@ impl MatterController {
             }
         }
 
+        let _ = self.event_tx.send(HomeAutoEvent::CommandSent {
+            device_id: format!("0x{:016x}", device.node_id),
+            protocol: crate::types::Protocol::Matter,
+            cluster: format!("{cluster:#06x}"),
+            command: format!("{cmd:#04x}"),
+        });
+
         Ok(())
     }
 
@@ -647,12 +659,142 @@ impl MatterController {
         Ok(tlv_to_attribute_value(&attr_data.data))
     }
 
-    /// Subscribe to a stream of events from all commissioned devices.
+    /// Open a per-spec Matter Interaction Model §8.5 attribute subscription on `device`.
     ///
-    /// **Stub**: Currently returns an empty stream. Event subscription is not
-    /// yet implemented.
+    /// Sends `SubscribeRequest`, receives the initial priming `ReportData` (emitting
+    /// [`HomeAutoEvent::AttributeChanged`] on [`Self::events`]), acknowledges with
+    /// `StatusResponse(Success)`, waits for `SubscribeResponse`, and spawns a background
+    /// listener forwarding subsequent push `ReportData` updates onto the event bus.
+    pub async fn subscribe(
+        &self,
+        device: &MatterDevice,
+        attribute_paths: Vec<AttributePath>,
+        min_interval_secs: u16,
+        max_interval_secs: u16,
+    ) -> HomeAutoResult<u32> {
+        let (transport, session, peer) = self.get_or_establish_session(device).await?;
+        let exchange_id = (next_counter() & 0xFFFF) as u16;
+        let req = SubscribeRequest {
+            keep_subscriptions: true,
+            min_interval_floor_seconds: min_interval_secs,
+            max_interval_ceiling_seconds: max_interval_secs.max(min_interval_secs.max(1)),
+            attribute_requests: attribute_paths,
+            event_requests: Vec::new(),
+            fabric_filtered: true,
+        };
+
+        let wire_payload = build_payload(
+            ImOpcode::SubscribeRequest as u8,
+            exchange_id,
+            IM_PROTOCOL_ID,
+            &req.encode(),
+        );
+        let msg = build_matter_message(session.session_id, next_counter(), wire_payload);
+        let first_resp = send_and_recv(&transport, peer, msg).await?;
+
+        let device_id = format!("0x{:016x}", device.node_id);
+        let subscription_id = self
+            .handle_subscribe_handshake(
+                &transport,
+                &session,
+                peer,
+                exchange_id,
+                &device_id,
+                first_resp,
+            )
+            .await?;
+
+        // Spawn background push listener for subsequent ReportData frames on this subscription.
+        let event_tx = self.event_tx.clone();
+        let sess_id = session.session_id;
+        tokio::spawn(async move {
+            loop {
+                match transport.recv().await {
+                    Ok((rx_msg, rx_peer)) => {
+                        let Some((_, opcode, rx_exch, proto, app)) =
+                            parse_payload_header(&rx_msg.payload)
+                        else {
+                            continue;
+                        };
+                        if proto == IM_PROTOCOL_ID && opcode == ImOpcode::ReportData as u8 {
+                            if let Ok(report) = ReportData::decode(app) {
+                                emit_report_events(&event_tx, &device_id, &report);
+                            }
+                            let ack = build_status_response_msg(sess_id, rx_exch);
+                            let _ = transport.send(&ack, rx_peer).await;
+                        }
+                    }
+                    Err(err) => {
+                        debug!(device = %device_id, error = %err, "Matter subscription listener stopped");
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(subscription_id)
+    }
+
+    async fn handle_subscribe_handshake(
+        &self,
+        transport: &Arc<UdpTransport>,
+        session: &EstablishedSession,
+        peer: SocketAddr,
+        exchange_id: u16,
+        device_id: &str,
+        mut resp_msg: MatterMessage,
+    ) -> HomeAutoResult<u32> {
+        // Expect zero or more priming ReportData messages followed by SubscribeResponse.
+        for _ in 0..16 {
+            let (_, resp_opcode, rx_exch, resp_proto, resp_app) =
+                parse_payload_header(&resp_msg.payload).ok_or_else(|| {
+                    HomeAutoError::Matter("subscribe: malformed IM payload header".into())
+                })?;
+
+            if resp_proto != IM_PROTOCOL_ID {
+                return Err(HomeAutoError::Matter(format!(
+                    "subscribe: unexpected protocol {resp_proto:#06x}"
+                )));
+            }
+
+            if resp_opcode == ImOpcode::SubscribeResponse as u8 {
+                let sub_resp = SubscribeResponse::decode(resp_app).map_err(|e| {
+                    HomeAutoError::Matter(format!("subscribe: decode SubscribeResponse: {e}"))
+                })?;
+                return Ok(sub_resp.subscription_id);
+            }
+
+            if resp_opcode == ImOpcode::ReportData as u8 {
+                let report = ReportData::decode(resp_app).map_err(|e| {
+                    HomeAutoError::Matter(format!("subscribe: decode ReportData: {e}"))
+                })?;
+                emit_report_events(&self.event_tx, device_id, &report);
+                // Acknowledge priming ReportData with StatusResponse(Success) and await next frame.
+                let ack = build_status_response_msg(session.session_id, rx_exch);
+                resp_msg = send_and_recv(transport, peer, ack).await?;
+                continue;
+            }
+
+            return Err(HomeAutoError::Matter(format!(
+                "subscribe: unexpected IM opcode {resp_opcode:#04x} on exchange {exchange_id}"
+            )));
+        }
+        Err(HomeAutoError::Matter(
+            "subscribe: exceeded priming report limit without SubscribeResponse".into(),
+        ))
+    }
+
+    /// Subscribe to the live stream of [`HomeAutoEvent`]s emitted by commissioned Matter devices
+    /// (device joins, command completions, and live Interaction Model `ReportData` pushes).
     pub fn events(&self) -> BoxStream<'static, HomeAutoEvent> {
-        Box::pin(futures::stream::empty())
+        let rx = self.event_tx.subscribe();
+        Box::pin(BroadcastStream::new(rx).filter_map(|item| item.ok()))
+    }
+
+    /// Publish an event directly onto this controller's event bus (used internally and by
+    /// integration harnesses).
+    pub fn emit_event(&self, event: HomeAutoEvent) {
+        let _ = self.event_tx.send(event);
     }
 
     // ── Internal session management ───────────────────────────────────────────
@@ -1195,6 +1337,48 @@ fn tlv_to_attribute_value(data: &[u8]) -> AttributeValue {
     }
 }
 
+/// Translate all attribute reports inside a `ReportData` frame into [`HomeAutoEvent::AttributeChanged`]
+/// events on the controller's broadcast bus.
+fn emit_report_events(
+    event_tx: &broadcast::Sender<HomeAutoEvent>,
+    device_id: &str,
+    report: &ReportData,
+) {
+    for attr in &report.attribute_reports {
+        let cluster = attr
+            .path
+            .cluster_id
+            .map(|c| format!("{c:#06x}"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let attribute = attr
+            .path
+            .attribute_id
+            .map(|a| format!("{a:#06x}"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let value = tlv_to_attribute_value(&attr.data);
+        let _ = event_tx.send(HomeAutoEvent::AttributeChanged {
+            device_id: device_id.to_owned(),
+            protocol: crate::types::Protocol::Matter,
+            cluster,
+            attribute,
+            value,
+        });
+    }
+}
+
+/// Build an IM `StatusResponse(Success)` message acknowledging a received `ReportData`.
+fn build_status_response_msg(session_id: u16, exchange_id: u16) -> MatterMessage {
+    // StatusResponse TLV: struct { tag 0: uint8(0 = Success) }
+    let status_tlv = vec![0x15, 0x24, 0x00, 0x00, 0x18];
+    let wire_payload = build_payload(
+        ImOpcode::StatusResponse as u8,
+        exchange_id,
+        IM_PROTOCOL_ID,
+        &status_tlv,
+    );
+    build_matter_message(session_id, next_counter(), wire_payload)
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1336,5 +1520,43 @@ mod tests {
         let wrapped = build_struct(&[tlv_uint16_ctx(0, 5)]);
         assert_eq!(wrapped.first(), Some(&0x15));
         assert_eq!(wrapped.last(), Some(&0x18));
+    }
+
+    #[tokio::test]
+    async fn controller_events_stream_delivers_live_attribute_reports() {
+        let dir =
+            std::env::temp_dir().join(format!("rullama-homeauto-sub-test-{}", next_counter()));
+        let ctrl = MatterController::new("test-fabric", &dir).await.unwrap();
+        let mut stream = ctrl.events();
+
+        let report = ReportData {
+            subscription_id: Some(42),
+            attribute_reports: vec![super::super::interaction_model::AttributeData {
+                path: AttributePath::specific(1, 0x0006, 0x0000),
+                data: vec![0x09], // TLV bool true
+            }],
+            suppress_response: false,
+        };
+        emit_report_events(&ctrl.event_tx, "0x0000000000000001", &report);
+
+        let ev = tokio_stream::StreamExt::next(&mut stream)
+            .await
+            .expect("expected live event");
+        match ev {
+            HomeAutoEvent::AttributeChanged {
+                device_id,
+                cluster,
+                attribute,
+                value,
+                ..
+            } => {
+                assert_eq!(device_id, "0x0000000000000001");
+                assert_eq!(cluster, "0x0006");
+                assert_eq!(attribute, "0x0000");
+                assert_eq!(value, AttributeValue::Bool(true));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

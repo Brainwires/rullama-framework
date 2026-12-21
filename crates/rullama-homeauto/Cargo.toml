@@ -1,6 +1,6 @@
 [package]
 name = "rullama-homeauto"
-description = "Home automation protocols (Matter, Zigbee, Z-Wave, Thread) — deferred from rullama-hardware in v0.11"
+description = "Home automation protocols (Matter, Zigbee, Z-Wave, Thread) and Semantic UI / Tool capability bridges"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-publish = false
-readme = "../README.md"
+readme = "README.md"
 
 [dependencies]
 # Always
@@ -19,7 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "fs", "io-util", "macros"] }
 tracing = { workspace = true }
 
 # Zigbee + Z-Wave serial transport
@@ -50,7 +49,7 @@ zeroize = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 
 # Matter over BLE
-btleplug = { workspace = true, optional = true }
+btleplug = { version = "0.11", optional = true }
 uuid = { workspace = true, optional = true }
 
 [features]
@@ -99,10 +98,10 @@ all = ["zigbee", "zwave", "thread", "matter", "matter-ble"]
 
 [dev-dependencies]
 anyhow = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 tracing-subscriber = { workspace = true }
-ctrlc = { workspace = true }
-wiremock = { workspace = true }
+ctrlc = { version = "3", features = ["termination"] }
+wiremock = "0.6"
 p256 = { workspace = true }
 rand_core = { workspace = true }
 

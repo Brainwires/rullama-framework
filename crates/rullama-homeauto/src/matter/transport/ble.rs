@@ -107,8 +107,13 @@ mod inner {
         ///
         /// Selects BTP v4, adopts the controller's attl/window (capped at 247 / 6).
         pub fn to_response(&self) -> BtpHandshakeResponse {
+            let selected_version = if self.versions_supported & 0x04 != 0 {
+                4
+            } else {
+                3
+            };
             BtpHandshakeResponse {
-                selected_version: 4,
+                selected_version,
                 attl: self.attl.min(247),
                 window_size: self.window_size.min(6),
             }

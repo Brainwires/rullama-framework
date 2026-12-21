@@ -21,7 +21,7 @@ default = []
 ble = ["rullama-homeauto/matter-ble"]
 
 [dependencies]
-rullama-homeauto = { path = "../rullama-homeauto", features = ["matter"] }
+rullama-homeauto = { path = "../../../crates/rullama-homeauto", features = ["matter"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
